@@ -1,0 +1,16 @@
+{
+  "project": "baton",
+  "created_at": "2026-12-14T03:06:51.569999+00:00",
+  "updated_at": "2026-12-14T03:09:01.665250+00:00",
+  "goal": "Fix the signup flow",
+  "status": "in_progress",
+  "decisions": [
+    "Switched token validation to JWT"
+  ],
+  "failed_attempts": [
+    "Tried session cookies but failed due to CORS error",
+    "Tried middleware change, did not work"
+  ],
+  "next_step": "Add unit tests",
+  "git": {}
+}

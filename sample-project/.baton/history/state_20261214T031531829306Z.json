@@ -1,0 +1,11 @@
+{
+  "project": "test-project",
+  "created_at": "2026-12-14T03:12:08.104758+00:00",
+  "updated_at": "2026-12-14T03:12:08.104758+00:00",
+  "goal": "Fix the signup flow",
+  "status": "initialized",
+  "decisions": [],
+  "failed_attempts": [],
+  "next_step": "",
+  "git": {}
+}
