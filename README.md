@@ -8,6 +8,14 @@ Baton is a lightweight, local command-line tool that helps you save your project
 - **No API key required**
 - **Runs 100% locally** in your project folder
 
+## Quick Start
+
+```powershell
+pip install git+https://github.com/Giru-create/baton.git
+baton init
+baton resume
+```
+
 ---
 
 ## The Problem
@@ -25,18 +33,28 @@ Baton stores that context in a simple local JSON file and turns it into a clean 
 
 ## Requirements
 
-- **Python 3.9+** (uses only built-in standard library modules: `argparse`, `datetime`, `json`, `pathlib`, `re`, `shutil`, `subprocess`, `typing`)
+- **Python 3.10+** (uses only built-in standard library modules: `argparse`, `datetime`, `json`, `pathlib`, `re`, `shutil`, `subprocess`, `typing`)
 - **Optional:** Git (only needed if you use `--from-git`)
 
-No virtual environment, `pip install`, or API keys are needed.
+No third-party runtime dependencies or API keys are needed.
 
 ---
 
 ## Installation
 
-1. Download or copy the Baton project files (`baton.py`, `memory.py`, `summary.py`) into a folder, or run directly from this repository.
-2. Open PowerShell in the project folder where you want to track work (or point `python` to `baton.py`).
-3. Verify it runs:
+Install Baton with `pip` so you can run `baton` directly from any folder:
+
+```powershell
+pip install git+https://github.com/Giru-create/baton.git
+```
+
+Verify it is installed:
+
+```powershell
+baton --help
+```
+
+Or run directly from the repository without installing:
 
 ```powershell
 python baton.py --help

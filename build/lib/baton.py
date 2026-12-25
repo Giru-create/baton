@@ -1,0 +1,124 @@
+"""Command-line interface for Baton."""
+
+import argparse
+from typing import Callable, Optional, Sequence
+
+from memory import init_memory, load_memory, save_memory
+from summary import create_summary
+
+
+def handle_init(args: argparse.Namespace) -> int:
+    """Handle the `init` subcommand."""
+    created, state_path = init_memory(goal=args.goal)
+    if not created:
+        print(
+            f"Baton: '{state_path}' already exists. Existing memory was preserved."
+        )
+        return 0
+
+    print(f"Baton: initialized memory at {state_path}")
+    return 0
+
+
+def handle_save(args: argparse.Namespace) -> int:
+    """Handle the `save` subcommand."""
+    try:
+        state_path, snapshot_path, warning = save_memory(
+            note=args.note,
+            goal=args.goal,
+            status=args.status,
+            next_step=args.next_step,
+            from_git=args.from_git,
+        )
+    except FileNotFoundError as exc:
+        print(f"Baton: {exc}")
+        return 1
+
+    if warning:
+        print(f"Baton: {warning}")
+
+    print(
+        f"Baton: saved state to {state_path} (archived previous state to {snapshot_path})."
+    )
+    return 0
+
+
+def handle_resume(_args: argparse.Namespace) -> int:
+    """Handle the `resume` subcommand."""
+    try:
+        state = load_memory()
+    except FileNotFoundError:
+        print("Baton: no state.json found. Run 'python baton.py init' first.")
+        return 1
+
+    print(create_summary(state))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build and return the top-level CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="baton",
+        description="Baton CLI for managing and resuming work context.",
+    )
+    subparsers = parser.add_subparsers(
+        dest="command",
+        title="commands",
+        required=True,
+    )
+
+    commands: dict[str, tuple[str, Callable[[argparse.Namespace], int]]] = {
+        "init": ("Initialize Baton in the current workspace.", handle_init),
+        "save": ("Save the current session state.", handle_save),
+        "resume": ("Resume from a previously saved state.", handle_resume),
+    }
+
+    subparsers_map: dict[str, argparse.ArgumentParser] = {}
+    for name, (help_text, handler) in commands.items():
+        subparser = subparsers.add_parser(name, help=help_text)
+        subparser.set_defaults(func=handler)
+        subparsers_map[name] = subparser
+
+    subparsers_map["init"].add_argument(
+        "--goal",
+        default="",
+        help="Initial goal for the project.",
+    )
+    subparsers_map["save"].add_argument(
+        "--note",
+        default=None,
+        help="Note to record in decisions or failed_attempts.",
+    )
+    subparsers_map["save"].add_argument(
+        "--goal",
+        default=None,
+        help="Updated goal for the project.",
+    )
+    subparsers_map["save"].add_argument(
+        "--status",
+        default=None,
+        help="Updated status for the project.",
+    )
+    subparsers_map["save"].add_argument(
+        "--next-step",
+        default=None,
+        help="Next step to record.",
+    )
+    subparsers_map["save"].add_argument(
+        "--from-git",
+        action="store_true",
+        help="Capture latest commit, changed files, and status from Git.",
+    )
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Parse CLI arguments and dispatch to the selected command."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
