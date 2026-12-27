@@ -21,6 +21,7 @@ WATCH_IGNORED_DIRS = frozenset(
 )
 WATCH_INTERVAL_SECONDS = 5
 WATCH_HISTORY_COOLDOWN_SECONDS = 60
+MAX_HISTORY_BACKUPS = 20
 
 
 def _resolve_base_dir(base_dir: Optional[Path] = None) -> Path:
@@ -197,10 +198,7 @@ def record_watched_changes(
 
     snapshot_path: Optional[Path] = None
     if create_history:
-        history_dir = get_baton_dir(root) / HISTORY_DIR_NAME
-        history_dir.mkdir(parents=True, exist_ok=True)
-        snapshot_path = _history_snapshot_path(history_dir)
-        shutil.copy2(state_path, snapshot_path)
+        snapshot_path = _archive_state(state_path, root)
 
     state["recently_changed_files"] = changed_files
     state["updated_at"] = utc_now_iso()
@@ -219,6 +217,28 @@ def _history_snapshot_path(history_dir: Path) -> Path:
     return candidate
 
 
+def _prune_history(
+    history_dir: Path, max_backups: int = MAX_HISTORY_BACKUPS
+) -> None:
+    """Keep only the newest `max_backups` files in `.baton/history/`."""
+    backups = [p for p in history_dir.iterdir() if p.is_file()]
+    if len(backups) <= max_backups:
+        return
+    backups.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+    for old_backup in backups[max_backups:]:
+        old_backup.unlink(missing_ok=True)
+
+
+def _archive_state(state_path: Path, root: Path) -> Path:
+    """Copy `state_path` into `.baton/history/` and prune older backups."""
+    history_dir = get_baton_dir(root) / HISTORY_DIR_NAME
+    history_dir.mkdir(parents=True, exist_ok=True)
+    snapshot_path = _history_snapshot_path(history_dir)
+    shutil.copy2(state_path, snapshot_path)
+    _prune_history(history_dir)
+    return snapshot_path
+
+
 def _classify_note(note: str) -> str:
     """Return the state list key (`failed_attempts` or `decisions`) for a note."""
     if FAILURE_NOTE_PATTERN.search(note):
@@ -233,7 +253,17 @@ def load_memory(base_dir: Optional[Path] = None) -> dict[str, Any]:
         raise FileNotFoundError(
             f"State file not found at '{state_path}'. Run 'baton init' first."
         )
-    return json.loads(state_path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"State file '{state_path}' contains invalid JSON."
+        ) from exc
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"State file '{state_path}' must contain a JSON object."
+        )
+    return data
 
 
 def _run_git_command(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -312,10 +342,7 @@ def save_memory(
     state_path = get_state_path(root)
     state = load_memory(root)
 
-    history_dir = get_baton_dir(root) / HISTORY_DIR_NAME
-    history_dir.mkdir(parents=True, exist_ok=True)
-    snapshot_path = _history_snapshot_path(history_dir)
-    shutil.copy2(state_path, snapshot_path)
+    snapshot_path = _archive_state(state_path, root)
 
     if goal is not None and goal.strip():
         state["goal"] = goal.strip()

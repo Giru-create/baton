@@ -48,7 +48,7 @@ def handle_save(args: argparse.Namespace) -> int:
             next_step=args.next_step,
             from_git=args.from_git,
         )
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"Baton: {exc}")
         return 1
 
@@ -68,6 +68,9 @@ def handle_resume(_args: argparse.Namespace) -> int:
     except FileNotFoundError:
         print("Baton: no state.json found. Run 'baton init' first.")
         return 1
+    except (ValueError, OSError) as exc:
+        print(f"Baton: {exc}")
+        return 1
 
     print(create_summary(state))
     return 0
@@ -79,6 +82,9 @@ def handle_watch(_args: argparse.Namespace) -> int:
         load_memory()
     except FileNotFoundError:
         print("Baton: no state.json found. Run 'baton init' first.")
+        return 1
+    except (ValueError, OSError) as exc:
+        print(f"Baton: {exc}")
         return 1
 
     print(
