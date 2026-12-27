@@ -82,7 +82,11 @@ def init_memory(goal: str = "", base_dir: Optional[Path] = None) -> tuple[bool, 
     return True, state_path
 
 
-POST_COMMIT_COMMAND = "baton save --from-git --quiet >/dev/null 2>&1 || true"
+POST_COMMIT_COMMAND = (
+    "baton save --from-git --quiet >/dev/null 2>&1 "
+    "|| python -m baton save --from-git --quiet >/dev/null 2>&1 "
+    "|| true"
+)
 
 
 def install_post_commit_hook(
@@ -156,6 +160,44 @@ def ensure_agents_md(base_dir: Optional[Path] = None) -> tuple[Path, str]:
 
     agents_path.write_text(AGENTS_SECTION, encoding="utf-8")
     return agents_path, "created"
+
+
+GITIGNORE_FILE_NAME = ".gitignore"
+GITIGNORE_BATON_ENTRY = ".baton/"
+
+
+def ensure_gitignore(base_dir: Optional[Path] = None) -> tuple[Path, bool]:
+    """Ensure `.baton/` is present in `.gitignore` without duplicating it."""
+    root = _resolve_base_dir(base_dir)
+    gitignore_path = root / GITIGNORE_FILE_NAME
+
+    if gitignore_path.exists():
+        existing = gitignore_path.read_text(encoding="utf-8", errors="replace")
+        entries = {line.strip() for line in existing.splitlines()}
+        if GITIGNORE_BATON_ENTRY in entries or ".baton" in entries:
+            return gitignore_path, False
+        separator = "" if (not existing or existing.endswith("\n")) else "\n"
+        gitignore_path.write_text(
+            f"{existing}{separator}{GITIGNORE_BATON_ENTRY}\n", encoding="utf-8"
+        )
+        return gitignore_path, True
+
+    gitignore_path.write_text(f"{GITIGNORE_BATON_ENTRY}\n", encoding="utf-8")
+    return gitignore_path, True
+
+
+SECRET_KEY_VALUE_PATTERN = re.compile(
+    r"(\b(?:api[_-]?key|password|secret|token)\s*[=:]\s*)([^\s,;]+)",
+    re.IGNORECASE,
+)
+SECRET_PREFIX_PATTERN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_-]+)")
+
+
+def redact_secrets(text: str) -> tuple[str, bool]:
+    """Replace key/password/token values in `text` with `[REDACTED]`."""
+    redacted, count_kv = SECRET_KEY_VALUE_PATTERN.subn(r"\1[REDACTED]", text)
+    redacted, count_prefix = SECRET_PREFIX_PATTERN.subn("[REDACTED]", redacted)
+    return redacted, (count_kv + count_prefix) > 0
 
 
 def scan_project_files(base_dir: Optional[Path] = None) -> dict[str, int]:
@@ -350,17 +392,25 @@ def save_memory(
         state["status"] = status.strip()
     if next_step is not None and next_step.strip():
         state["next_step"] = next_step.strip()
+    warnings: list[str] = []
     if note is not None and note.strip():
         cleaned_note = note.strip()
+        cleaned_note, was_redacted = redact_secrets(cleaned_note)
+        if was_redacted:
+            warnings.append(
+                "Warning: Possible secret detected in note; value replaced with [REDACTED]."
+            )
         target_key = _classify_note(cleaned_note)
         state.setdefault(target_key, []).append(cleaned_note)
 
-    warning: Optional[str] = None
     if from_git:
-        git_data, warning = collect_git_context(root)
+        git_data, git_warning = collect_git_context(root)
+        if git_warning:
+            warnings.append(git_warning)
         if git_data is not None:
             state["git"] = git_data
 
     state["updated_at"] = utc_now_iso()
     state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    warning = "\n".join(warnings) if warnings else None
     return state_path, snapshot_path, warning

@@ -9,6 +9,7 @@ from memory import (
     WATCH_INTERVAL_SECONDS,
     detect_changed_files,
     ensure_agents_md,
+    ensure_gitignore,
     init_memory,
     install_post_commit_hook,
     load_memory,
@@ -17,6 +18,8 @@ from memory import (
     scan_project_files,
 )
 from summary import create_summary
+
+__version__ = "0.1.0"
 
 
 def handle_init(args: argparse.Namespace) -> int:
@@ -35,6 +38,9 @@ def handle_init(args: argparse.Namespace) -> int:
     agents_path, agents_action = ensure_agents_md()
     if agents_action in {"created", "updated"}:
         print(f"Baton: {agents_action} {agents_path}")
+    gitignore_path, gitignore_updated = ensure_gitignore()
+    if gitignore_updated:
+        print(f"Baton: added '.baton/' to {gitignore_path}")
     return 0
 
 
@@ -54,7 +60,8 @@ def handle_save(args: argparse.Namespace) -> int:
 
     if not args.quiet:
         if warning:
-            print(f"Baton: {warning}")
+            for line in warning.splitlines():
+                print(f"Baton: {line}")
         print(
             f"Baton: saved state to {state_path} (archived previous state to {snapshot_path})."
         )

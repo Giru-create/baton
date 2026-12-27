@@ -90,6 +90,7 @@ Supported flags (all optional):
 - `--note`: Appends a note to your memory.
   - If the note contains words like `failed`, `tried`, or `error` (case-insensitive), Baton adds it to `failed_attempts`.
   - Otherwise, Baton adds it to `decisions`.
+  - Don't put passwords or API keys in notes.
 - `--goal`: Updates the project goal.
 - `--status`: Updates the current status.
 - `--next-step`: Updates the next step.
