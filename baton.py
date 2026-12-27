@@ -66,7 +66,7 @@ def handle_resume(_args: argparse.Namespace) -> int:
     try:
         state = load_memory()
     except FileNotFoundError:
-        print("Baton: no state.json found. Run 'python baton.py init' first.")
+        print("Baton: no state.json found. Run 'baton init' first.")
         return 1
 
     print(create_summary(state))

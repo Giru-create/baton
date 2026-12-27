@@ -231,7 +231,7 @@ def load_memory(base_dir: Optional[Path] = None) -> dict[str, Any]:
     state_path = get_state_path(base_dir)
     if not state_path.exists():
         raise FileNotFoundError(
-            f"State file not found at '{state_path}'. Run 'python baton.py init' first."
+            f"State file not found at '{state_path}'. Run 'baton init' first."
         )
     return json.loads(state_path.read_text(encoding="utf-8"))
 
