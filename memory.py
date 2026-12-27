@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 from typing import Any, Optional
 
 BATON_DIR_NAME = ".baton"
@@ -47,7 +48,8 @@ def utc_now_iso() -> str:
 def create_initial_state(project: str, goal: str = "") -> dict[str, Any]:
     """Create the initial Baton state dictionary."""
     now = utc_now_iso()
-    normalized_goal = goal.strip() or DEFAULT_GOAL
+    cleaned_goal, _ = redact_secrets(goal.strip())
+    normalized_goal = cleaned_goal or DEFAULT_GOAL
     return {
         "project": project,
         "created_at": now,
@@ -59,6 +61,30 @@ def create_initial_state(project: str, goal: str = "") -> dict[str, Any]:
         "next_step": "Ask the AI agent to inspect the project and propose the first step.",
         "git": {},
     }
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    """Write JSON to `path` atomically via a temporary file in the same directory."""
+    payload = json.dumps(data, indent=2) + "\n"
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=".state_",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(payload)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def init_memory(goal: str = "", base_dir: Optional[Path] = None) -> tuple[bool, Path]:
@@ -78,7 +104,7 @@ def init_memory(goal: str = "", base_dir: Optional[Path] = None) -> tuple[bool, 
     baton_dir.mkdir(parents=True, exist_ok=True)
     history_dir.mkdir(parents=True, exist_ok=True)
     state = create_initial_state(project=root.name, goal=goal)
-    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_json(state_path, state)
     return True, state_path
 
 
@@ -147,7 +173,7 @@ def ensure_agents_md(base_dir: Optional[Path] = None) -> tuple[Path, str]:
     agents_path = root / AGENTS_FILE_NAME
 
     if agents_path.exists():
-        existing = agents_path.read_text(encoding="utf-8")
+        existing = agents_path.read_text(encoding="utf-8", errors="replace")
         if AGENTS_SECTION_TITLE in existing or "baton save --note" in existing:
             return agents_path, "unchanged"
         separator = ""
@@ -187,17 +213,29 @@ def ensure_gitignore(base_dir: Optional[Path] = None) -> tuple[Path, bool]:
 
 
 SECRET_KEY_VALUE_PATTERN = re.compile(
-    r"(\b(?:api[_-]?key|password|secret|token)\s*[=:]\s*)([^\s,;]+)",
+    r'(\b(?:api[_-]?key|password|secret|token)\s*[=:]\s*)(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)',
     re.IGNORECASE,
 )
-SECRET_PREFIX_PATTERN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_-]+)")
+SECRET_PHRASE_PATTERN = re.compile(
+    r'(\b(?:api[_-]?key|password|secret|token)\s+is\s+)(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)',
+    re.IGNORECASE,
+)
+SECRET_BEARER_PATTERN = re.compile(
+    r"(\bBearer\s+)[A-Za-z0-9._~+/=-]+",
+    re.IGNORECASE,
+)
+SECRET_PREFIX_PATTERN = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]+|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b"
+)
 
 
 def redact_secrets(text: str) -> tuple[str, bool]:
     """Replace key/password/token values in `text` with `[REDACTED]`."""
     redacted, count_kv = SECRET_KEY_VALUE_PATTERN.subn(r"\1[REDACTED]", text)
+    redacted, count_phrase = SECRET_PHRASE_PATTERN.subn(r"\1[REDACTED]", redacted)
+    redacted, count_bearer = SECRET_BEARER_PATTERN.subn(r"\1[REDACTED]", redacted)
     redacted, count_prefix = SECRET_PREFIX_PATTERN.subn("[REDACTED]", redacted)
-    return redacted, (count_kv + count_prefix) > 0
+    return redacted, (count_kv + count_phrase + count_bearer + count_prefix) > 0
 
 
 def scan_project_files(base_dir: Optional[Path] = None) -> dict[str, int]:
@@ -244,7 +282,7 @@ def record_watched_changes(
 
     state["recently_changed_files"] = changed_files
     state["updated_at"] = utc_now_iso()
-    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_json(state_path, state)
     return state_path, snapshot_path
 
 
@@ -262,8 +300,8 @@ def _history_snapshot_path(history_dir: Path) -> Path:
 def _prune_history(
     history_dir: Path, max_backups: int = MAX_HISTORY_BACKUPS
 ) -> None:
-    """Keep only the newest `max_backups` files in `.baton/history/`."""
-    backups = [p for p in history_dir.iterdir() if p.is_file()]
+    """Keep only the newest `max_backups` `state_*.json` files in `.baton/history/`."""
+    backups = [p for p in history_dir.glob("state_*.json") if p.is_file()]
     if len(backups) <= max_backups:
         return
     backups.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
@@ -305,6 +343,9 @@ def load_memory(base_dir: Optional[Path] = None) -> dict[str, Any]:
         raise ValueError(
             f"State file '{state_path}' must contain a JSON object."
         )
+    for list_key in ("decisions", "failed_attempts"):
+        if not isinstance(data.get(list_key), list):
+            data[list_key] = []
     return data
 
 
@@ -349,11 +390,17 @@ def collect_git_context(
         return None, "Warning: Git command timed out; skipping Git context."
 
     latest_commit = log_res.stdout.strip() if log_res.returncode == 0 else ""
-    changed_files = (
-        [line.strip() for line in diff_res.stdout.splitlines() if line.strip()]
-        if diff_res.returncode == 0
-        else []
-    )
+    if diff_res.returncode == 0:
+        changed_files = [
+            line.strip() for line in diff_res.stdout.splitlines() if line.strip()
+        ]
+    else:
+        show_res = _run_git_command(["show", "--name-only", "--pretty=", "HEAD"], base_dir)
+        changed_files = (
+            [line.strip() for line in show_res.stdout.splitlines() if line.strip()]
+            if show_res.returncode == 0
+            else []
+        )
     status_files = (
         [
             line[3:].strip() if len(line) > 3 else line.strip()
@@ -386,22 +433,33 @@ def save_memory(
 
     snapshot_path = _archive_state(state_path, root)
 
-    if goal is not None and goal.strip():
-        state["goal"] = goal.strip()
-    if status is not None and status.strip():
-        state["status"] = status.strip()
-    if next_step is not None and next_step.strip():
-        state["next_step"] = next_step.strip()
     warnings: list[str] = []
+    any_redacted = False
+
+    if goal is not None and goal.strip():
+        cleaned_goal, was_redacted = redact_secrets(goal.strip())
+        any_redacted = any_redacted or was_redacted
+        state["goal"] = cleaned_goal
+    if status is not None and status.strip():
+        cleaned_status, was_redacted = redact_secrets(status.strip())
+        any_redacted = any_redacted or was_redacted
+        state["status"] = cleaned_status
+    if next_step is not None and next_step.strip():
+        cleaned_next_step, was_redacted = redact_secrets(next_step.strip())
+        any_redacted = any_redacted or was_redacted
+        state["next_step"] = cleaned_next_step
     if note is not None and note.strip():
-        cleaned_note = note.strip()
-        cleaned_note, was_redacted = redact_secrets(cleaned_note)
-        if was_redacted:
-            warnings.append(
-                "Warning: Possible secret detected in note; value replaced with [REDACTED]."
-            )
+        cleaned_note, was_redacted = redact_secrets(note.strip())
+        any_redacted = any_redacted or was_redacted
         target_key = _classify_note(cleaned_note)
-        state.setdefault(target_key, []).append(cleaned_note)
+        if not isinstance(state.get(target_key), list):
+            state[target_key] = []
+        state[target_key].append(cleaned_note)
+
+    if any_redacted:
+        warnings.append(
+            "Warning: Possible secret detected; value replaced with [REDACTED]."
+        )
 
     if from_git:
         git_data, git_warning = collect_git_context(root)
@@ -411,6 +469,6 @@ def save_memory(
             state["git"] = git_data
 
     state["updated_at"] = utc_now_iso()
-    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_json(state_path, state)
     warning = "\n".join(warnings) if warnings else None
     return state_path, snapshot_path, warning

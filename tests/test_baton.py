@@ -184,11 +184,22 @@ class BatonCLITestCase(unittest.TestCase):
         self.assertEqual(commit_res.returncode, 0)
 
     def test_secret_redaction_and_warning(self) -> None:
-        self.run_baton("init")
+        init_res = self.run_baton(
+            "init", "--goal", 'Setup api_key="my key with spaces"'
+        )
+        self.assertEqual(init_res.returncode, 0)
+        self.assertIn("Warning:", init_res.stdout)
+
         res = self.run_baton(
             "save",
+            "--goal",
+            "Use Bearer supersecrettoken123",
+            "--status",
+            "The password is my secret pass",
+            "--next-step",
+            "Rotate AKIAIOSFODNN7EXAMPLE and github_pat_11ABCDEF012345",
             "--note",
-            "Set api_key=abc123 password=hunter2 secret=mysec token=tok99 sk-proj12345 ghp_xyz987",
+            "Tried token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abc123 sk-proj12345 ghp_xyz987",
         )
         self.assertEqual(res.returncode, 0)
         self.assertIn("Warning:", res.stdout)
@@ -197,10 +208,94 @@ class BatonCLITestCase(unittest.TestCase):
         state = json.loads(
             (self.workdir / ".baton" / "state.json").read_text(encoding="utf-8")
         )
-        saved_note = state["decisions"][0]
-        for secret_val in ("abc123", "hunter2", "mysec", "tok99", "sk-proj12345", "ghp_xyz987"):
-            self.assertNotIn(secret_val, saved_note)
-        self.assertIn("[REDACTED]", saved_note)
+        serialized = json.dumps(state)
+        for secret_val in (
+            "my key with spaces",
+            "supersecrettoken123",
+            "AKIAIOSFODNN7EXAMPLE",
+            "github_pat_11ABCDEF012345",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abc123",
+            "sk-proj12345",
+            "ghp_xyz987",
+        ):
+            self.assertNotIn(secret_val, serialized)
+        self.assertIn("[REDACTED]", state["goal"])
+        self.assertIn("[REDACTED]", state["status"])
+        self.assertIn("[REDACTED]", state["next_step"])
+        self.assertIn("[REDACTED]", state["failed_attempts"][0])
+
+    def test_init_on_existing_project_adds_missing_files(self) -> None:
+        self.init_git_repo()
+        baton_dir = self.workdir / ".baton"
+        baton_dir.mkdir()
+        existing_state = {
+            "project": "existing",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "goal": "Keep me",
+            "status": "Active",
+            "decisions": ["Old decision"],
+            "failed_attempts": [],
+            "next_step": "Keep going",
+            "git": {},
+        }
+        state_path = baton_dir / "state.json"
+        state_path.write_text(json.dumps(existing_state), encoding="utf-8")
+
+        res = self.run_baton("init", "--goal", "Should not overwrite")
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(
+            json.loads(state_path.read_text(encoding="utf-8")), existing_state
+        )
+        self.assertTrue((self.workdir / ".git" / "hooks" / "post-commit").is_file())
+        self.assertTrue((self.workdir / "AGENTS.md").is_file())
+        self.assertIn(
+            ".baton/", (self.workdir / ".gitignore").read_text(encoding="utf-8")
+        )
+
+    def test_initial_commit_git_context(self) -> None:
+        self.init_git_repo()
+        (self.workdir / "first.py").write_text("print('hi')\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "first.py"],
+            cwd=self.workdir,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "Initial commit"],
+            cwd=self.workdir,
+            check=True,
+            capture_output=True,
+        )
+        self.run_baton("init")
+        res = self.run_baton("save", "--from-git")
+        self.assertEqual(res.returncode, 0)
+        state = json.loads(
+            (self.workdir / ".baton" / "state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(state["git"]["latest_commit"], "Initial commit")
+        self.assertIn("first.py", state["git"]["changed_files"])
+
+    def test_null_lists_in_state_json(self) -> None:
+        self.run_baton("init")
+        state_path = self.workdir / ".baton" / "state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["decisions"] = None
+        state["failed_attempts"] = "not a list"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+
+        res = self.run_baton("save", "--note", "Clean decision")
+        self.assertEqual(res.returncode, 0)
+        updated = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated["decisions"], ["Clean decision"])
+        self.assertEqual(updated["failed_attempts"], [])
+
+    def test_atomic_write_leaves_no_temp_files(self) -> None:
+        self.run_baton("init")
+        self.run_baton("save", "--note", "Check temp cleanup")
+        tmp_files = list((self.workdir / ".baton").glob("*.tmp"))
+        self.assertEqual(tmp_files, [])
 
     def test_version_is_0_1_0(self) -> None:
         pyproject = tomllib.loads(

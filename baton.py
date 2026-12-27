@@ -14,6 +14,7 @@ from memory import (
     install_post_commit_hook,
     load_memory,
     record_watched_changes,
+    redact_secrets,
     save_memory,
     scan_project_files,
 )
@@ -29,9 +30,15 @@ def handle_init(args: argparse.Namespace) -> int:
         print(
             f"Baton: '{state_path}' already exists. Existing memory was preserved."
         )
-        return 0
+    else:
+        if args.goal:
+            _, goal_redacted = redact_secrets(args.goal)
+            if goal_redacted:
+                print(
+                    "Baton: Warning: Possible secret detected; value replaced with [REDACTED]."
+                )
+        print(f"Baton: initialized memory at {state_path}")
 
-    print(f"Baton: initialized memory at {state_path}")
     hook_path, hook_installed = install_post_commit_hook()
     if hook_path is not None and hook_installed:
         print(f"Baton: installed Git post-commit hook at {hook_path}")
@@ -55,6 +62,8 @@ def handle_save(args: argparse.Namespace) -> int:
             from_git=args.from_git,
         )
     except (FileNotFoundError, ValueError, OSError) as exc:
+        if args.quiet:
+            return 0
         print(f"Baton: {exc}")
         return 1
 
@@ -104,28 +113,33 @@ def handle_watch(_args: argparse.Namespace) -> int:
     try:
         while True:
             time.sleep(WATCH_INTERVAL_SECONDS)
-            current_snapshot = scan_project_files()
-            changed_files = detect_changed_files(previous_snapshot, current_snapshot)
-            previous_snapshot = current_snapshot
+            try:
+                current_snapshot = scan_project_files()
+                changed_files = detect_changed_files(
+                    previous_snapshot, current_snapshot
+                )
+                previous_snapshot = current_snapshot
 
-            if not changed_files:
+                if not changed_files:
+                    continue
+
+                now_mono = time.monotonic()
+                should_archive = (
+                    last_history_at is None
+                    or (now_mono - last_history_at) >= WATCH_HISTORY_COOLDOWN_SECONDS
+                )
+                _, snapshot_path = record_watched_changes(
+                    changed_files, create_history=should_archive
+                )
+                if snapshot_path is not None:
+                    last_history_at = now_mono
+
+                print(
+                    f"Baton: recorded {len(changed_files)} changed file(s): "
+                    + ", ".join(changed_files)
+                )
+            except (OSError, PermissionError):
                 continue
-
-            now_mono = time.monotonic()
-            should_archive = (
-                last_history_at is None
-                or (now_mono - last_history_at) >= WATCH_HISTORY_COOLDOWN_SECONDS
-            )
-            _, snapshot_path = record_watched_changes(
-                changed_files, create_history=should_archive
-            )
-            if snapshot_path is not None:
-                last_history_at = now_mono
-
-            print(
-                f"Baton: recorded {len(changed_files)} changed file(s): "
-                + ", ".join(changed_files)
-            )
     except KeyboardInterrupt:
         print("\nBaton: stopped watching.")
         return 0
